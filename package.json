@@ -1,0 +1,37 @@
+{
+  "name": "hermesone",
+  "version": "0.0.3",
+  "description": "",
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "hermesone": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://hermesone.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hermesonehq/hermesonejs.git"
+  },
+  "scripts": {
+    "build": "tsup",
+    "postinstall": "node ./dist/install.js",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "hermesone"
+  ],
+  "author": "fathah",
+  "license": "ISC",
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "tsup": "^8.0.2",
+    "typescript": "^5.4.5"
+  }
+}
