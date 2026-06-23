@@ -1,24 +1,183 @@
 #!/usr/bin/env node
-import { getInstalledVersion, install, update } from "./installer";
+import * as p from "@clack/prompts";
+import pc from "picocolors";
+import {
+  getInstalledVersion,
+  install,
+  plan,
+  update,
+  type InstallOptions,
+  type ProgressEvent,
+} from "./installer";
 
-const HELP = `hermesone <command>
+const HELP = `${pc.bold("hermesone")} <command> [tag]
 
 Commands:
-  install     Download and install the latest Hermes Desktop
-  update      Update Hermes Desktop if a newer release is available
-  version     Print the currently installed Hermes Desktop version
-  help        Show this help`;
+  ${pc.cyan("install")} [tag]   Download, verify (sha512), and install Hermes One — latest, or a pinned release tag
+  ${pc.cyan("update")}  [tag]   Update Hermes One if a newer release is available
+  ${pc.cyan("plan")}    [tag]   Show what would be downloaded (tag, asset, size, expected checksum) without installing
+  ${pc.cyan("version")}         Print the currently installed Hermes One version
+  ${pc.cyan("help")}            Show this help
+
+Flags:
+  -y, --yes                    Skip the confirmation prompt (non-interactive)
+
+Env:
+  HERMESONE_VERSION=<tag>       Pin the release tag (same as the [tag] argument)
+  HERMESONE_ALLOW_UNVERIFIED=1  Proceed even if no published checksum is found (not recommended)
+
+${pc.dim("install/update download and launch a native installer on this machine.")}`;
+
+const isTTY = Boolean(process.stdout.isTTY);
+
+function fmtBytes(n: number | null): string {
+  if (!n) return "unknown size";
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Renders ProgressEvents. On a TTY it uses a clack spinner with a live message;
+// otherwise it prints plain status lines (safe for logs / agent use).
+function makeRenderer(): { onProgress: (e: ProgressEvent) => void; done: (ok: boolean, msg?: string) => void } {
+  if (!isTTY) {
+    return {
+      onProgress: (e) => {
+        if (e.phase === "resolved") {
+          console.log(`[hermesone] ${e.tag} — ${e.asset} (${fmtBytes(e.size)})${e.sha512 ? " sha512✓" : ""}`);
+        } else if (e.phase === "verify") {
+          console.log("[hermesone] verifying checksum...");
+        } else if (e.phase === "extract") {
+          console.log("[hermesone] installing...");
+        } else if (e.phase === "installed") {
+          console.log(`[hermesone] installed ${e.tag}${e.installedTo ? ` → ${e.installedTo}` : ""}`);
+        } else if (e.phase === "up-to-date") {
+          console.log(`[hermesone] up to date (${e.version})`);
+        }
+      },
+      done: (ok, msg) => {
+        if (msg) console.log(`[hermesone] ${msg}`);
+      },
+    };
+  }
+
+  const s = p.spinner();
+  let started = false;
+  const start = (msg: string) => {
+    if (!started) {
+      s.start(msg);
+      started = true;
+    } else {
+      s.message(msg);
+    }
+  };
+
+  return {
+    onProgress: (e) => {
+      switch (e.phase) {
+        case "resolve":
+          start("Resolving latest release...");
+          break;
+        case "resolved":
+          start(`${pc.bold(e.tag)} — ${e.asset} (${fmtBytes(e.size)})`);
+          break;
+        case "download": {
+          const pct = e.total ? Math.floor((e.downloaded / e.total) * 100) : null;
+          const bar = pct === null ? "" : ` ${renderBar(pct)} ${pct}%`;
+          start(`Downloading ${fmtBytes(e.downloaded)}${e.total ? ` / ${fmtBytes(e.total)}` : ""}${bar}`);
+          break;
+        }
+        case "verify":
+          start("Verifying sha512 checksum...");
+          break;
+        case "verified":
+          start("Checksum verified");
+          break;
+        case "extract":
+          start("Installing app...");
+          break;
+        case "launch":
+          start("Launching...");
+          break;
+        case "up-to-date":
+          start(`Already up to date (${e.version})`);
+          break;
+      }
+    },
+    done: (ok, msg) => {
+      if (started) {
+        s.stop(msg ?? (ok ? "Done" : "Failed"));
+      } else if (msg) {
+        (ok ? p.log.success : p.log.error)(msg);
+      }
+    },
+  };
+}
+
+function renderBar(pct: number, width = 20): string {
+  const filled = Math.round((pct / 100) * width);
+  return pc.cyan("█".repeat(filled)) + pc.dim("░".repeat(width - filled));
+}
+
+async function confirmInstall(opts: InstallOptions): Promise<boolean> {
+  const yes = process.argv.includes("-y") || process.argv.includes("--yes");
+  // Non-interactive (no TTY) or explicit --yes: proceed without prompting.
+  // The user invoked `install` explicitly, so this is intentional.
+  if (!isTTY || yes) return true;
+
+  const pl = await plan(opts);
+  p.note(
+    [
+      `${pc.dim("release")}  ${pc.bold(pl.tag)}`,
+      `${pc.dim("asset")}    ${pl.asset}`,
+      `${pc.dim("size")}     ${fmtBytes(pl.size)}`,
+      `${pc.dim("sha512")}   ${pl.sha512 ? pc.green("published ✓") : pc.yellow("none — would be refused")}`,
+      `${pc.dim("source")}   github.com/fathah/hermes-desktop`,
+    ].join("\n"),
+    "This will install Hermes One on your machine",
+  );
+
+  const ok = await p.confirm({ message: "Download, verify, and install now?" });
+  if (p.isCancel(ok) || !ok) {
+    p.cancel("Cancelled.");
+    return false;
+  }
+  return true;
+}
+
+function parseOpts(): InstallOptions {
+  const tag = process.argv[3] && !process.argv[3].startsWith("-") ? process.argv[3] : undefined;
+  return tag ? { tag } : {};
+}
 
 async function main() {
   const cmd = process.argv[2] ?? "help";
+  const opts = parseOpts();
 
   switch (cmd) {
     case "install":
-      await install();
+    case "update": {
+      if (isTTY) p.intro(pc.bold(pc.bgCyan(pc.black(" hermesone "))));
+      if (cmd === "install" && !(await confirmInstall(opts))) return;
+
+      const r = makeRenderer();
+      try {
+        await (cmd === "install" ? install : update)({ ...opts, onProgress: r.onProgress });
+        r.done(true, cmd === "install" ? "Hermes One installed." : "Hermes One is up to date.");
+      } catch (err: any) {
+        r.done(false, err.message);
+        process.exitCode = 1;
+      }
+      if (isTTY) p.outro(pc.dim("https://hermesone.org"));
       break;
-    case "update":
-      await update();
+    }
+    case "plan":
+    case "check": {
+      const pl = await plan(opts);
+      console.log(`${pc.dim("release")}  ${pc.bold(pl.tag)}`);
+      console.log(`${pc.dim("asset")}    ${pl.asset} (${fmtBytes(pl.size)})`);
+      console.log(`${pc.dim("source")}   ${pl.url}`);
+      console.log(`${pc.dim("sha512")}   ${pl.sha512 ?? pc.yellow("(no published checksum — install would be refused unless overridden)")}`);
       break;
+    }
     case "version": {
       const v = await getInstalledVersion();
       console.log(v ?? "Hermes One is not installed.");
@@ -30,13 +189,13 @@ async function main() {
       console.log(HELP);
       break;
     default:
-      console.error(`Unknown command: ${cmd}\n`);
+      console.error(pc.red(`Unknown command: ${cmd}\n`));
       console.log(HELP);
       process.exitCode = 1;
   }
 }
 
 main().catch((err) => {
-  console.error(`[hermesone] ${err.message}`);
+  console.error(pc.red(`[hermesone] ${err.message}`));
   process.exitCode = 1;
 });
