@@ -1,6 +1,6 @@
 {
   "name": "hermesone",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Installer and updater for the Hermes One desktop app — verifies downloads (sha512) and supports release pinning.",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
