@@ -38,15 +38,52 @@ hermesone version
 hermesone <command> [tag]
 ```
 
-| Command          | Description                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------ |
-| `install [tag]`  | Download, verify (sha512), and install Hermes One — latest, or a pinned release tag. |
-| `update [tag]`   | Update Hermes One if a newer release is available.                                   |
-| `plan [tag]`     | Show what would be downloaded (tag, asset, size, expected checksum) — no changes.    |
-| `version`        | Print the currently installed Hermes One version.                                    |
-| `help`           | Show usage.                                                                          |
+| Command            | Description                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `install [tag]`    | Download, verify (sha512), and install Hermes One — latest, or a pinned release tag. |
+| `update [tag]`     | Update Hermes One if a newer release is available.                                   |
+| `plan [tag]`       | Show what would be downloaded (tag, asset, size, expected checksum) — no changes.    |
+| `add <type/id>`    | Install a registry entry (skill / mcp / agent / workflow) into Hermes.               |
+| `version`          | Print the currently installed Hermes One version.                                    |
+| `help`             | Show usage.                                                                          |
 
-The installed version is tracked in `~/.hermesone/state.json`.
+The installed app version is tracked in `~/.hermesone/state.json`.
+
+## Installing registry entries (`add`)
+
+`hermesone add <type>/<id>` installs an entry from the
+[Hermes registry](https://registry.hermesone.org) into your local Hermes setup —
+the same place the Hermes desktop app and Python agent read from. The command
+also pings the registry so the entry's public download counter ticks.
+
+```
+hermesone add mcp/github
+hermesone add skill/plan
+hermesone add agent/code-reviewer
+hermesone add workflow/pr-triage
+```
+
+The `<type>` is one of `skill`, `mcp`, `agent`, `workflow`; the `<id>` is the
+entry id — usually one segment (`plan`, `github`), but it may be namespaced with
+`/` (e.g. an `author/name` entry).
+
+| Type       | Where it lands                                                       |
+| ---------- | ------------------------------------------------------------------- |
+| `skill`    | `<profile>/skills/<category>/<id>/` (entry folder downloaded)        |
+| `mcp`      | a server block under `mcp_servers:` in `<profile>/config.yaml`       |
+| `workflow` | `<profile>/workflows/<id>/` (entry folder downloaded)               |
+| `agent`    | a cloned Hermes profile named `<id>`, with the agent's `AGENT.md` as its `SOUL.md` |
+
+`<profile>` is the active Hermes profile (`~/.hermes` for `default`,
+`~/.hermes/profiles/<name>` otherwise). Use `--profile <name>` to target a
+specific one. Installing an **agent** requires the Hermes agent CLI to be present.
+
+Relevant env:
+
+- `HERMES_HOME` — Hermes data directory (default `~/.hermes`; `%LOCALAPPDATA%\hermes` on Windows).
+- `HERMESONE_REGISTRY` — registry web base URL (default `https://registry.hermesone.org`).
+  The download-count call is best-effort: if the registry is unreachable, the install
+  still succeeds.
 
 ### Interactive UX
 
@@ -100,6 +137,19 @@ await install({ tag: "v1.2.3" });
 await update();
 
 const current = await getInstalledVersion();
+```
+
+Registry installs:
+
+```ts
+import { add, fetchEntry, reportInstall } from "hermesone";
+
+// Install a registry entry and bump its download count.
+const res = await add("mcp/github");   // { type, id, name, installedTo, downloads }
+
+// Lower-level helpers.
+const entry = await fetchEntry("skill", "software-development/plan");
+const count = await reportInstall("mcp", "github");   // number | null
 ```
 
 ## License

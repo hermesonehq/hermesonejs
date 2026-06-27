@@ -19,3 +19,22 @@ export type {
   InstallPlan,
   ProgressEvent,
 } from "./installer";
+
+export {
+  add,
+  fetchEntry,
+  reportInstall,
+  parseRef,
+  registryApi,
+  hermesHome,
+  profileHome,
+  activeProfile,
+} from "./registry";
+export type {
+  EntryType,
+  EntryManifest,
+  ResolvedEntry,
+  AddOptions,
+  AddResult,
+  AddProgressEvent,
+} from "./registry";

@@ -9,24 +9,29 @@ import {
   type InstallOptions,
   type ProgressEvent,
 } from "./installer";
+import { add, type AddProgressEvent } from "./registry";
 
-const HELP = `${pc.bold("hermesone")} <command> [tag]
+const HELP = `${pc.bold("hermesone")} <command> [args]
 
 Commands:
-  ${pc.cyan("install")} [tag]   Download, verify (sha512), and install Hermes One — latest, or a pinned release tag
-  ${pc.cyan("update")}  [tag]   Update Hermes One if a newer release is available
-  ${pc.cyan("plan")}    [tag]   Show what would be downloaded (tag, asset, size, expected checksum) without installing
-  ${pc.cyan("version")}         Print the currently installed Hermes One version
-  ${pc.cyan("help")}            Show this help
+  ${pc.cyan("install")} [tag]       Download, verify (sha512), and install Hermes One — latest, or a pinned release tag
+  ${pc.cyan("update")}  [tag]       Update Hermes One if a newer release is available
+  ${pc.cyan("plan")}    [tag]       Show what would be downloaded (tag, asset, size, expected checksum) without installing
+  ${pc.cyan("add")}     <type/id>   Install a registry entry (skill/mcp/agent/workflow) into Hermes
+  ${pc.cyan("version")}             Print the currently installed Hermes One version
+  ${pc.cyan("help")}                Show this help
 
 Flags:
   -y, --yes                    Skip the confirmation prompt (non-interactive)
+  --profile <name>             Install into a named Hermes profile (add; default: active profile)
 
 Env:
   HERMESONE_VERSION=<tag>       Pin the release tag (same as the [tag] argument)
   HERMESONE_ALLOW_UNVERIFIED=1  Proceed even if no published checksum is found (not recommended)
+  HERMESONE_REGISTRY=<url>      Registry web base for ${pc.cyan("add")} (default: https://registry.hermesone.org)
+  HERMES_HOME=<dir>            Hermes data directory (default: ~/.hermes)
 
-${pc.dim("install/update download and launch a native installer on this machine.")}`;
+${pc.dim("install/update download and launch a native installer; add installs registry entries.")}`;
 
 const isTTY = Boolean(process.stdout.isTTY);
 
@@ -148,6 +153,81 @@ function parseOpts(): InstallOptions {
   return tag ? { tag } : {};
 }
 
+function flagValue(name: string): string | undefined {
+  const i = process.argv.indexOf(name);
+  return i !== -1 ? process.argv[i + 1] : undefined;
+}
+
+const TYPE_DIR: Record<string, string> = {
+  skill: "skills",
+  mcp: "config.yaml",
+  agent: "profile",
+  workflow: "workflows",
+};
+
+// Renders AddProgressEvents — spinner on a TTY, plain lines otherwise.
+function makeAddRenderer(): {
+  onProgress: (e: AddProgressEvent) => void;
+  done: (ok: boolean, msg?: string) => void;
+} {
+  if (!isTTY) {
+    return {
+      onProgress: (e) => {
+        if (e.phase === "add-resolved") {
+          console.log(`[hermesone] ${e.name}${e.version ? ` ${e.version}` : ""}`);
+        } else if (e.phase === "add-download") {
+          console.log("[hermesone] downloading files...");
+        } else if (e.phase === "add-configure") {
+          console.log("[hermesone] writing config...");
+        } else if (e.phase === "add-installed") {
+          console.log(`[hermesone] installed${e.installedTo ? ` → ${e.installedTo}` : ""}`);
+        } else if (e.phase === "add-counted" && e.downloads !== null) {
+          console.log(`[hermesone] ${e.downloads} downloads`);
+        }
+      },
+      done: (_ok, msg) => {
+        if (msg) console.log(`[hermesone] ${msg}`);
+      },
+    };
+  }
+
+  const s = p.spinner();
+  let started = false;
+  const start = (msg: string) => {
+    if (!started) {
+      s.start(msg);
+      started = true;
+    } else {
+      s.message(msg);
+    }
+  };
+  return {
+    onProgress: (e) => {
+      switch (e.phase) {
+        case "add-resolve":
+          start("Resolving entry...");
+          break;
+        case "add-resolved":
+          start(`${pc.bold(e.name)}${e.version ? pc.dim(` ${e.version}`) : ""}`);
+          break;
+        case "add-download":
+          start("Downloading files...");
+          break;
+        case "add-configure":
+          start("Writing config...");
+          break;
+        case "add-installed":
+          start("Installed");
+          break;
+      }
+    },
+    done: (ok, msg) => {
+      if (started) s.stop(msg ?? (ok ? "Done" : "Failed"));
+      else if (msg) (ok ? p.log.success : p.log.error)(msg);
+    },
+  };
+}
+
 async function main() {
   const cmd = process.argv[2] ?? "help";
   const opts = parseOpts();
@@ -167,6 +247,31 @@ async function main() {
         process.exitCode = 1;
       }
       if (isTTY) p.outro(pc.dim("https://hermesone.org"));
+      break;
+    }
+    case "add": {
+      const ref = process.argv[3];
+      if (!ref || ref.startsWith("-")) {
+        console.error(pc.red("Usage: hermesone add <type>/<id>   (e.g. hermesone add mcp/github)\n"));
+        process.exitCode = 1;
+        break;
+      }
+      if (isTTY) p.intro(pc.bold(pc.bgCyan(pc.black(" hermesone add "))));
+      const profile = flagValue("--profile");
+      const r = makeAddRenderer();
+      try {
+        const res = await add(ref, { profile, onProgress: r.onProgress });
+        const count = res.downloads !== null ? ` ${pc.dim("·")} ${pc.cyan(`${res.downloads} downloads`)}` : "";
+        r.done(true, `Installed ${pc.bold(res.name)}${count}`);
+        if (res.installedTo) {
+          const label = TYPE_DIR[res.type] ?? "";
+          console.log(pc.dim(`${label ? `${label}: ` : ""}${res.installedTo}`));
+        }
+      } catch (err: any) {
+        r.done(false, err.message);
+        process.exitCode = 1;
+      }
+      if (isTTY) p.outro(pc.dim("https://registry.hermesone.org"));
       break;
     }
     case "plan":
