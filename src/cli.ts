@@ -10,6 +10,15 @@ import {
   type ProgressEvent,
 } from "./installer";
 import { add, type AddProgressEvent } from "./registry";
+import {
+  connect,
+  disconnect,
+  doctor,
+  status as connectStatus,
+  HermesNotFoundError,
+  HermesPathInvalidError,
+  type ConnectProgressEvent,
+} from "./connect";
 
 const HELP = `${pc.bold("hermesone")} <command> [args]
 
@@ -18,12 +27,18 @@ Commands:
   ${pc.cyan("update")}  [tag]       Update Hermes One if a newer release is available
   ${pc.cyan("plan")}    [tag]       Show what would be downloaded (tag, asset, size, expected checksum) without installing
   ${pc.cyan("add")}     <type/id>   Install a registry entry (skill/mcp/agent/workflow) into Hermes
+  ${pc.cyan("connect")}             Connect a Hermes Agent install to Hermes One (install + enable the plugin)
+  ${pc.cyan("disconnect")}          Disable the Hermes One plugin (add --purge to remove it)
+  ${pc.cyan("status")}              Show whether Hermes Agent is connected to Hermes One
+  ${pc.cyan("doctor")}              Diagnose the Hermes install, version, and plugin wiring
   ${pc.cyan("version")}             Print the currently installed Hermes One version
   ${pc.cyan("help")}                Show this help
 
 Flags:
   -y, --yes                    Skip the confirmation prompt (non-interactive)
   --profile <name>             Install into a named Hermes profile (add; default: active profile)
+  -p, --hermes-path <dir>      Path to the Hermes Agent install (connect/disconnect/status/doctor)
+  --purge                      With disconnect: also remove the plugin, not just disable it
 
 Env:
   HERMESONE_VERSION=<tag>       Pin the release tag (same as the [tag] argument)
@@ -228,6 +243,80 @@ function makeAddRenderer(): {
   };
 }
 
+function hermesPathFlag(): string | undefined {
+  return flagValue("--hermes-path") ?? flagValue("-p");
+}
+
+// Renders ConnectProgressEvents — spinner on a TTY, plain lines otherwise.
+function makeConnectRenderer(): {
+  onProgress: (e: ConnectProgressEvent) => void;
+  done: (ok: boolean, msg?: string) => void;
+} {
+  const label = (e: ConnectProgressEvent): string => {
+    switch (e.phase) {
+      case "detect":
+        return "Detecting Hermes Agent...";
+      case "detected":
+        return `Hermes Agent ${e.version ?? ""} at ${e.hermes}`;
+      case "install":
+        return "Installing the Hermes One plugin...";
+      case "enable":
+        return "Enabling the Hermes One plugin...";
+      case "configure":
+        return "Configuring Hermes One services...";
+      case "verify":
+        return "Verifying the plugin loaded...";
+    }
+  };
+  if (!isTTY) {
+    return {
+      onProgress: (e) => console.log(`[hermesone] ${label(e)}`),
+      done: (_ok, msg) => {
+        if (msg) console.log(`[hermesone] ${msg}`);
+      },
+    };
+  }
+  const s = p.spinner();
+  let started = false;
+  return {
+    onProgress: (e) => {
+      const msg = label(e);
+      if (!started) {
+        s.start(msg);
+        started = true;
+      } else {
+        s.message(msg);
+      }
+    },
+    done: (ok, msg) => {
+      if (started) s.stop(msg ?? (ok ? "Done" : "Failed"));
+      else if (msg) (ok ? p.log.success : p.log.error)(msg);
+    },
+  };
+}
+
+function printConnectError(err: unknown): void {
+  if (err instanceof HermesPathInvalidError) {
+    console.error(
+      `\nNo Hermes Agent installation was found at:\n\n${err.path}\n\n` +
+        "Please provide a valid Hermes installation.\n\nExample:\n\n" +
+        pc.cyan("  npx hermesone connect --hermes-path /valid/path") +
+        "\n",
+    );
+    return;
+  }
+  if (err instanceof HermesNotFoundError) {
+    console.error(
+      "\nHermes Agent was not detected.\n\n" +
+        "Install Hermes Agent first, or specify its installation path.\n\nExample:\n\n" +
+        pc.cyan("  npx hermesone connect --hermes-path /path/to/hermes") +
+        "\n",
+    );
+    return;
+  }
+  console.error(pc.red(`\n${err instanceof Error ? err.message : String(err)}\n`));
+}
+
 async function main() {
   const cmd = process.argv[2] ?? "help";
   const opts = parseOpts();
@@ -272,6 +361,94 @@ async function main() {
         process.exitCode = 1;
       }
       if (isTTY) p.outro(pc.dim("https://registry.hermesone.org"));
+      break;
+    }
+    case "connect": {
+      if (isTTY) p.intro(pc.bold(pc.bgCyan(pc.black(" hermesone connect "))));
+      const r = makeConnectRenderer();
+      try {
+        const res = await connect({ hermesPath: hermesPathFlag(), onProgress: r.onProgress });
+        r.done(true, res.verified ? "Connected." : "Connected (verify inconclusive).");
+        console.log("");
+        console.log(pc.green("✓") + " Plugin installed");
+        console.log(pc.green("✓") + " Plugin enabled");
+        console.log(pc.green("✓") + " Hermes One services configured");
+        console.log("");
+        console.log("Hermes Agent is now connected to Hermes One.");
+        console.log("");
+        console.log(pc.dim("Next:"));
+        console.log("  hermes one login");
+        console.log("  hermes one sync");
+        if (!res.verified) {
+          console.log("");
+          console.log(
+            pc.yellow(
+              "Note: `hermes one status` did not confirm the plugin loaded — " +
+                "run `hermesone doctor` to diagnose.",
+            ),
+          );
+        }
+      } catch (err: any) {
+        r.done(false);
+        printConnectError(err);
+        process.exitCode = 1;
+      }
+      if (isTTY) p.outro(pc.dim("https://hermesone.org"));
+      break;
+    }
+    case "disconnect": {
+      try {
+        const purge = process.argv.includes("--purge");
+        const res = await disconnect({ hermesPath: hermesPathFlag(), purge });
+        console.log(
+          purge && res.removed
+            ? "Hermes One plugin disabled and removed."
+            : "Hermes One plugin disabled.",
+        );
+      } catch (err: any) {
+        printConnectError(err);
+        process.exitCode = 1;
+      }
+      break;
+    }
+    case "status": {
+      try {
+        const res = await connectStatus({ hermesPath: hermesPathFlag() });
+        console.log(`${pc.dim("hermes")}   ${res.hermes}`);
+        console.log(`${pc.dim("home")}     ${res.home}`);
+        console.log(`${pc.dim("version")}  ${res.version ?? "unknown"}`);
+        const state =
+          res.state === "enabled"
+            ? pc.green("connected")
+            : res.state === "disabled"
+              ? pc.yellow("installed, not enabled")
+              : pc.red("not connected");
+        console.log(`${pc.dim("state")}    ${state}`);
+        if (res.state === "enabled") {
+          console.log(
+            `${pc.dim("plugin")}   ${res.verified ? pc.green("loaded ✓") : pc.yellow("not responding")}`,
+          );
+        } else {
+          console.log(pc.dim("\nRun `hermesone connect` to connect this install."));
+        }
+      } catch (err: any) {
+        printConnectError(err);
+        process.exitCode = 1;
+      }
+      break;
+    }
+    case "doctor": {
+      try {
+        const checks = await doctor({ hermesPath: hermesPathFlag() });
+        for (const c of checks) {
+          const mark = c.ok ? pc.green("✓") : pc.red("✗");
+          console.log(`${mark} ${pc.bold(c.label)}  ${pc.dim(c.detail)}`);
+        }
+        if (checks.some((c) => !c.ok)) process.exitCode = 1;
+      } catch (err: any) {
+        printConnectError(err);
+        process.exitCode = 1;
+      }
       break;
     }
     case "plan":

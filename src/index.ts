@@ -38,3 +38,27 @@ export type {
   AddResult,
   AddProgressEvent,
 } from "./registry";
+
+export {
+  connect,
+  disconnect,
+  doctor,
+  status as connectStatus,
+  update as updatePlugin,
+  resolveHermes,
+  pluginState,
+  versionGte,
+  PLUGIN_REPO,
+  PLUGIN_NAME,
+  MIN_HERMES_VERSION,
+  HermesNotFoundError,
+  HermesPathInvalidError,
+} from "./connect";
+export type {
+  ConnectOptions,
+  ConnectResult,
+  ConnectProgressEvent,
+  HermesEnv,
+  PluginState,
+  DoctorCheck,
+} from "./connect";

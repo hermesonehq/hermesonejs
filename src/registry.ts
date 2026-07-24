@@ -129,7 +129,7 @@ export function hermesHome(): string {
   return localApp ?? homeDot;
 }
 
-function looksLikeHermesHome(dir: string): boolean {
+export function looksLikeHermesHome(dir: string): boolean {
   if (!existsSync(dir)) return false;
   return (
     existsSync(join(dir, "hermes-agent")) ||
@@ -383,7 +383,7 @@ function escapeRe(s: string): string {
 // ---- Agent → cloned profile (mirror desktop) -------------------------------
 
 /** Find a usable `hermes` CLI: PATH first, then a venv under the Hermes home. */
-function findHermesCli(): string | null {
+export function findHermesCli(): string | null {
   const candidates = [
     "hermes",
     join(hermesHome(), "hermes-agent", ".venv", "bin", IS_WINDOWS ? "hermes.exe" : "hermes"),
